@@ -1,7 +1,10 @@
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import ipaddress
 import json
+import os
 from pathlib import Path
+import secrets
 import sqlite3
 import threading
 
@@ -15,6 +18,25 @@ except ImportError:
     from database import KlyrithDatabase
     from notifier import WebhookNotifier
     from rule_engine import RuleEngine
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+API_KEY_PATH = PROJECT_ROOT / "klyrith_api.key"
+
+
+def _load_or_create_local_api_key() -> str:
+    if API_KEY_PATH.is_file():
+        existing_key = API_KEY_PATH.read_text(encoding="utf-8").strip()
+        if existing_key:
+            return existing_key
+
+    generated_key = secrets.token_hex(24)
+    API_KEY_PATH.write_text(generated_key, encoding="utf-8")
+    return generated_key
+
+
+LOCAL_API_KEY = _load_or_create_local_api_key()
+API_KEY = os.environ.get("KLYRITH_API_KEY") or LOCAL_API_KEY
+AUTH_REQUIRED = os.environ.get("KLYRITH_REQUIRE_AUTH", "0") == "1"
 
 DB = KlyrithDatabase()
 RULE_ENGINE = RuleEngine()
@@ -133,6 +155,66 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(html_bytes)))
         self.end_headers()
         self.wfile.write(html_bytes)
+
+    def _has_valid_api_key(self) -> bool:
+        supplied_key = self.headers.get("X-Klyrith-Key", "")
+        if not API_KEY or not supplied_key:
+            return False
+        try:
+            return secrets.compare_digest(supplied_key, API_KEY)
+        except TypeError:
+            return False
+
+    def _is_loopback_client(self) -> bool:
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
+    def _requires_api_key(self) -> bool:
+        path = self.path.partition("?")[0]
+        if path in {
+            "/api/events",
+            "/api/rules",
+            "/api/rules/reload",
+            "/api/webhooks",
+        }:
+            return True
+        parts = path.strip("/").split("/")
+        return (
+            len(parts) == 4
+            and parts[:2] == ["api", "alerts"]
+            and parts[3] == "status"
+        )
+
+    def _send_unauthorized(self) -> None:
+        self._send_json(
+            401,
+            {"error": "Unauthorized: invalid or missing X-Klyrith-Key"},
+        )
+
+    def _handle_auth_config(self) -> None:
+        global AUTH_REQUIRED
+
+        data = self._read_json_payload()
+        if data is None:
+            return
+        require_auth = data.get("require_auth")
+        if not isinstance(require_auth, bool):
+            self._send_json(400, {"error": "require_auth must be a boolean"})
+            return
+        if not self._is_loopback_client() and not self._has_valid_api_key():
+            self._send_unauthorized()
+            return
+
+        AUTH_REQUIRED = require_auth
+        self._send_json(
+            200,
+            {
+                "require_auth": AUTH_REQUIRED,
+                "key_configured": bool(API_KEY),
+            },
+        )
 
     def _update_alert_status(self, alert_id: int) -> None:
         content_length_header = self.headers.get("Content-Length")
@@ -373,6 +455,16 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             self._send_html(200, html_bytes)
             return
 
+        if self.path == "/api/auth/status":
+            self._send_json(
+                200,
+                {
+                    "require_auth": AUTH_REQUIRED,
+                    "key_configured": bool(API_KEY),
+                },
+            )
+            return
+
         if self.path == "/api/rules":
             with RULES_LOCK:
                 active_rules = [dict(rule) for rule in RULE_ENGINE.rules]
@@ -467,6 +559,14 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._send_not_found()
 
     def do_POST(self) -> None:
+        if self.path.partition("?")[0] == "/api/auth/config":
+            self._handle_auth_config()
+            return
+
+        if AUTH_REQUIRED and self._requires_api_key() and not self._has_valid_api_key():
+            self._send_unauthorized()
+            return
+
         if self.path == "/api/webhooks":
             data = self._read_json_payload()
             if data is None:
@@ -632,6 +732,13 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._send_not_found()
 
     def do_PATCH(self) -> None:
+        if (
+            AUTH_REQUIRED
+            and self._requires_api_key()
+            and not self._has_valid_api_key()
+        ):
+            self._send_unauthorized()
+            return
         if self._handle_alert_status_route():
             return
         self._send_not_found()

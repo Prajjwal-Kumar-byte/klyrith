@@ -16,6 +16,20 @@ EVENT_TYPE_BY_ID = {
 }
 
 
+def _auth_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    api_key = os.environ.get("KLYRITH_API_KEY", "").strip()
+    if not api_key:
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        key_path = os.path.join(project_root, "klyrith_api.key")
+        if os.path.isfile(key_path):
+            with open(key_path, "r", encoding="utf-8") as key_file:
+                api_key = key_file.read().strip()
+    if api_key:
+        headers["X-Klyrith-Key"] = api_key
+    return headers
+
+
 class WindowsEventAgent:
     """Collects selected Windows Security events and forwards them to Klyrith."""
 
@@ -113,7 +127,7 @@ class WindowsEventAgent:
         request = urllib.request.Request(
             self.heartbeat_url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=_auth_headers(),
             method="POST",
         )
         try:
@@ -131,7 +145,7 @@ class WindowsEventAgent:
         request = urllib.request.Request(
             self.manager_url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=_auth_headers(),
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=5) as response:
