@@ -265,6 +265,94 @@
       background-color: rgba(168, 85, 247, 0.24);
     }
 
+    .analyst-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .analyst-toolbar input,
+    .analyst-toolbar select {
+      min-height: 36px;
+      padding: 6px 10px;
+      color: var(--text-primary);
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      font: inherit;
+    }
+
+    .analyst-toolbar input {
+      flex: 1 1 280px;
+    }
+
+    .analyst-toolbar button,
+    .alert-action {
+      min-height: 34px;
+      padding: 6px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: var(--text-primary);
+      background-color: var(--bg-surface-hover);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .analyst-toolbar button:hover,
+    .alert-action:hover {
+      filter: brightness(1.2);
+    }
+
+    .alert-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .alert-action.acknowledge {
+      color: #93c5fd;
+      border-color: rgba(59, 130, 246, 0.45);
+    }
+
+    .alert-action.resolve {
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.4);
+    }
+
+    .alert-status-pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: capitalize;
+      white-space: nowrap;
+    }
+
+    .alert-status-pill.open {
+      color: #fca5a5;
+      background-color: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.4);
+    }
+
+    .alert-status-pill.acknowledged {
+      color: #93c5fd;
+      background-color: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.4);
+    }
+
+    .alert-status-pill.resolved {
+      color: #86efac;
+      background-color: rgba(34, 197, 94, 0.16);
+      border-color: rgba(34, 197, 94, 0.4);
+    }
+
     .empty-row {
       text-align: center;
       color: var(--text-muted);
@@ -306,6 +394,26 @@
       <div class="panel-header">
         <h2>Active Security Alerts</h2>
       </div>
+      <div class="analyst-toolbar">
+        <input
+          id="filter-search"
+          type="search"
+          placeholder="Filter by host, rule, MITRE ID, or message..."
+          aria-label="Filter alerts"
+        />
+        <select id="filter-severity" aria-label="Filter by severity">
+          <option value="all">All Severities</option>
+          <option value="6">Severity &gt;= 6 (Medium+)</option>
+          <option value="10">Severity &gt;= 10 (High/Critical)</option>
+        </select>
+        <select id="filter-status" aria-label="Filter by status">
+          <option value="all">All Statuses</option>
+          <option value="open">Open</option>
+          <option value="acknowledged">Acknowledged</option>
+          <option value="resolved">Resolved</option>
+        </select>
+        <button id="export-json-btn" type="button">Export JSON</button>
+      </div>
       <div class="table-wrap">
         <table id="alerts-table">
           <thead>
@@ -318,10 +426,12 @@
               <th>Severity</th>
               <th>Description</th>
               <th>Evidence Message</th>
+              <th>Status</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody id="alerts-tbody">
-            <tr><td colspan="8" class="empty-row">Loading alerts...</td></tr>
+            <tr><td colspan="10" class="empty-row">Loading alerts...</td></tr>
           </tbody>
         </table>
       </div>
@@ -351,6 +461,9 @@
   </div>
 
   <script>
+    let allAlerts = [];
+    let visibleAlerts = [];
+
     function makeCell(text, className) {
       const td = document.createElement("td");
       if (className) {
@@ -385,6 +498,86 @@
       return td;
     }
 
+    function makeStatusBadge(status) {
+      const td = document.createElement("td");
+      const pill = document.createElement("span");
+      const validStatus = ["open", "acknowledged", "resolved"].includes(status)
+        ? status
+        : "open";
+      pill.className = "alert-status-pill " + validStatus;
+      pill.textContent = validStatus;
+      td.appendChild(pill);
+      return td;
+    }
+
+    function makeStatusActions(alert) {
+      const td = document.createElement("td");
+      const actions = document.createElement("div");
+      actions.className = "alert-actions";
+
+      const addAction = (label, status, className) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "alert-action " + className;
+        button.textContent = label;
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try {
+            const response = await fetch(
+              "/api/alerts/" + encodeURIComponent(alert.alert_id) + "/status",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status })
+              }
+            );
+            if (!response.ok) {
+              throw new Error("Alert status update failed: " + response.status);
+            }
+            await refreshDashboard();
+          } catch (error) {
+            button.disabled = false;
+            console.error(error);
+          }
+        });
+        actions.appendChild(button);
+      };
+
+      const status = alert.status || "open";
+      if (status === "open") {
+        addAction("Acknowledge", "acknowledged", "acknowledge");
+      }
+      if (status !== "resolved") {
+        addAction("Resolve", "resolved", "resolve");
+      }
+      td.appendChild(actions);
+      return td;
+    }
+
+    function applyAlertFilters() {
+      const query = document.getElementById("filter-search").value.trim().toLowerCase();
+      const severityValue = document.getElementById("filter-severity").value;
+      const minimumSeverity = severityValue === "all" ? null : Number(severityValue);
+      const statusValue = document.getElementById("filter-status").value;
+
+      visibleAlerts = allAlerts.filter((alert) => {
+        const searchable = [
+          alert.agent_name,
+          alert.rule_id,
+          alert.mitre_id,
+          alert.tactic,
+          alert.message
+        ].join(" ").toLowerCase();
+        const matchesSearch = !query || searchable.includes(query);
+        const matchesSeverity =
+          minimumSeverity === null || Number(alert.severity) >= minimumSeverity;
+        const matchesStatus =
+          statusValue === "all" || (alert.status || "open") === statusValue;
+        return matchesSearch && matchesSeverity && matchesStatus;
+      });
+      renderAlerts(visibleAlerts);
+    }
+
     function renderAlerts(alerts) {
       const tbody = document.getElementById("alerts-tbody");
       tbody.textContent = "";
@@ -392,7 +585,7 @@
       if (!Array.isArray(alerts) || alerts.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 8;
+        td.colSpan = 10;
         td.className = "empty-row";
         td.textContent = "No security alerts recorded yet.";
         tr.appendChild(td);
@@ -414,6 +607,8 @@
         tr.appendChild(makeSeverityBadge(alert.severity));
         tr.appendChild(makeCell(alert.description));
         tr.appendChild(makeCell(alert.message, "mono"));
+        tr.appendChild(makeStatusBadge(alert.status || "open"));
+        tr.appendChild(makeStatusActions(alert));
         tbody.appendChild(tr);
       }
     }
@@ -468,15 +663,15 @@
         const alertsData = await alertsRes.json();
         const eventsData = await eventsRes.json();
 
-        const alerts = Array.isArray(alertsData.alerts) ? alertsData.alerts : [];
+        allAlerts = Array.isArray(alertsData.alerts) ? alertsData.alerts : [];
         const events = Array.isArray(eventsData.events) ? eventsData.events : [];
-        const criticalCount = alerts.filter((a) => Number(a.severity) >= 10).length;
+        const criticalCount = allAlerts.filter((a) => Number(a.severity) >= 10).length;
 
         document.getElementById("kpi-events").textContent = String(healthData.events_count ?? events.length);
-        document.getElementById("kpi-alerts").textContent = String(healthData.alerts_count ?? alerts.length);
+        document.getElementById("kpi-alerts").textContent = String(healthData.alerts_count ?? allAlerts.length);
         document.getElementById("kpi-critical").textContent = String(criticalCount);
 
-        renderAlerts(alerts);
+        applyAlertFilters();
         renderEvents(events);
 
         statusPill.classList.remove("offline");
@@ -488,6 +683,20 @@
     }
 
     document.getElementById("refresh-btn").addEventListener("click", refreshDashboard);
+    document.getElementById("filter-search").addEventListener("input", applyAlertFilters);
+    document.getElementById("filter-severity").addEventListener("change", applyAlertFilters);
+    document.getElementById("filter-status").addEventListener("change", applyAlertFilters);
+    document.getElementById("export-json-btn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(visibleAlerts, null, 2)], {
+        type: "application/json"
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "klyrith-incident-report.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    });
     refreshDashboard();
     setInterval(refreshDashboard, 3000);
   </script>

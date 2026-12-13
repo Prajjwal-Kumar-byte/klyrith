@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import sqlite3
 
 try:
     from manager.correlator import AlertCorrelator
@@ -19,6 +20,22 @@ RULE_METADATA = {
     rule["rule_id"]: (rule.get("mitre_id"), rule.get("tactic"))
     for rule in RULE_ENGINE.rules
 }
+
+
+def init_db() -> None:
+    conn = sqlite3.connect(DB.db_path)
+    try:
+        columns = conn.execute("PRAGMA table_info(alerts)").fetchall()
+        if not any(column[1] == "status" for column in columns):
+            with conn:
+                conn.execute(
+                    "ALTER TABLE alerts ADD COLUMN status TEXT NOT NULL DEFAULT 'open'"
+                )
+    finally:
+        conn.close()
+
+
+init_db()
 
 
 def _add_rule_metadata(alert: dict) -> dict:
@@ -49,6 +66,87 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(html_bytes)
 
+    def _update_alert_status(self, alert_id: int) -> None:
+        content_length_header = self.headers.get("Content-Length")
+        if not content_length_header:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        try:
+            content_length = int(content_length_header)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        if content_length <= 0:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        try:
+            data = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        new_status = data.get("status") if isinstance(data, dict) else None
+        if not isinstance(new_status, str) or new_status not in {
+            "open",
+            "acknowledged",
+            "resolved",
+        }:
+            self._send_json(400, {"error": "Invalid alert status"})
+            return
+
+        conn = sqlite3.connect(DB.db_path)
+        try:
+            with conn:
+                columns = {
+                    column[1]
+                    for column in conn.execute("PRAGMA table_info(alerts)").fetchall()
+                }
+                id_column = "id" if "id" in columns else "alert_id"
+                exists = conn.execute(
+                    f"SELECT 1 FROM alerts WHERE {id_column} = ?", (alert_id,)
+                ).fetchone()
+                if exists is None:
+                    self._send_json(404, {"error": "Alert not found"})
+                    return
+
+                conn.execute(
+                    f"UPDATE alerts SET status = ? WHERE {id_column} = ?",
+                    (new_status, alert_id),
+                )
+        finally:
+            conn.close()
+
+        self._send_json(
+            200,
+            {
+                "status": "updated",
+                "alert_id": alert_id,
+                "alert_status": new_status,
+            },
+        )
+
+    def _handle_alert_status_route(self) -> bool:
+        path = self.path.partition("?")[0]
+        parts = path.split("/")
+        if (
+            len(parts) != 5
+            or parts[1:3] != ["api", "alerts"]
+            or parts[4] != "status"
+        ):
+            return False
+
+        try:
+            alert_id = int(parts[3])
+        except ValueError:
+            self._send_not_found()
+            return True
+
+        self._update_alert_status(alert_id)
+        return True
+
     def do_GET(self) -> None:
         if self.path in ("/", "/dashboard"):
             dashboard_path = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
@@ -77,6 +175,7 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             alerts = DB.get_all_alerts()
             for alert in alerts:
                 _add_rule_metadata(alert)
+                alert["status"] = alert.get("status") or "open"
             self._send_json(200, {"alerts": alerts})
             return
 
@@ -84,6 +183,8 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path != "/api/events":
+            if self._handle_alert_status_route():
+                return
             self._send_not_found()
             return
 
@@ -139,6 +240,7 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             _add_rule_metadata(alert)
             alert = DB.insert_alert(event["event_id"], alert)
             _add_rule_metadata(alert)
+            alert["status"] = alert.get("status") or "open"
             action = "quarantine" if alert["severity"] >= 12 else None
             alert["action"] = action
             print(
@@ -161,6 +263,9 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
                     event["event_id"], correlation_data
                 )
                 _add_rule_metadata(persisted_correlation)
+                persisted_correlation["status"] = (
+                    persisted_correlation.get("status") or "open"
+                )
                 persisted_correlation["keyword"] = correlation["keyword"]
                 correlated_alerts.append(persisted_correlation)
         else:
@@ -188,6 +293,8 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._send_not_found()
 
     def do_PATCH(self) -> None:
+        if self._handle_alert_status_route():
+            return
         self._send_not_found()
 
     def do_OPTIONS(self) -> None:
