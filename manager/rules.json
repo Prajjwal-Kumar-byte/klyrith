@@ -5,6 +5,8 @@
       "event_type": "file_modified",
       "keyword": "password",
       "severity": 12,
+      "mitre_id": "T1565.001",
+      "tactic": "Impact",
       "description": "Critical: Sensitive password file modified"
     },
     {
@@ -12,6 +14,8 @@
       "event_type": "file_deleted",
       "keyword": "",
       "severity": 10,
+      "mitre_id": "T1070.004",
+      "tactic": "Defense Evasion",
       "description": "High: Monitored file deleted"
     },
     {
@@ -19,6 +23,8 @@
       "event_type": "failed_login",
       "keyword": "invalid password",
       "severity": 8,
+      "mitre_id": "T1110",
+      "tactic": "Credential Access",
       "description": "Medium: Failed authentication attempt detected"
     },
     {
@@ -26,6 +32,8 @@
       "event_type": "process_started",
       "keyword": "powershell -enc",
       "severity": 14,
+      "mitre_id": "T1059.001",
+      "tactic": "Execution",
       "description": "Critical: Encoded PowerShell execution detected"
     },
     {
@@ -33,6 +41,8 @@
       "event_type": "file_created",
       "keyword": ".exe",
       "severity": 13,
+      "mitre_id": "T1204.002",
+      "tactic": "Execution",
       "description": "Critical: Executable payload dropped in monitored directory"
     },
     {
@@ -40,6 +50,8 @@
       "event_type": "file_created",
       "keyword": "",
       "severity": 7,
+      "mitre_id": "T1105",
+      "tactic": "Command and Control",
       "description": "Medium: New file created in monitored directory"
     },
     {
@@ -47,6 +59,8 @@
       "event_type": "active_response_executed",
       "keyword": "",
       "severity": 5,
+      "mitre_id": "M1040",
+      "tactic": "Active Response",
       "description": "Info: Active Response quarantined malicious file"
     },
     {
@@ -54,6 +68,8 @@
       "event_type": "process_started",
       "keyword": "nc.exe",
       "severity": 14,
+      "mitre_id": "T1059",
+      "tactic": "Command and Control",
       "description": "Critical: Netcat reverse-shell binary execution detected"
     },
     {
@@ -61,7 +77,27 @@
       "event_type": "port_opened",
       "keyword": ":4444",
       "severity": 13,
+      "mitre_id": "T1571",
+      "tactic": "Command and Control",
       "description": "Critical: Suspicious backdoor listener opened on port 4444"
+    },
+    {
+      "rule_id": "2001",
+      "event_type": "correlated_incident",
+      "keyword": "brute_force",
+      "severity": 13,
+      "mitre_id": "T1110",
+      "tactic": "Credential Access",
+      "description": "Correlated Incident: Brute-force threshold exceeded (3+ failed logins within 60s)"
+    },
+    {
+      "rule_id": "2002",
+      "event_type": "correlated_incident",
+      "keyword": "kill_chain",
+      "severity": 15,
+      "mitre_id": "T1059.001",
+      "tactic": "Execution",
+      "description": "Correlated Incident: Multi-stage kill chain detected (Credential Access -> Execution)"
     }
   ]
 }

@@ -250,6 +250,21 @@
       border-color: var(--sev-blue-border);
     }
 
+    .mitre-badge {
+      background-color: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+
+    .correlated-incident {
+      background-color: rgba(168, 85, 247, 0.16);
+      box-shadow: inset 4px 0 #c084fc;
+    }
+
+    .correlated-incident:hover {
+      background-color: rgba(168, 85, 247, 0.24);
+    }
+
     .empty-row {
       text-align: center;
       color: var(--text-muted);
@@ -299,13 +314,14 @@
               <th>Time (UTC)</th>
               <th>Host</th>
               <th>Rule ID</th>
+              <th>MITRE ATT&CK</th>
               <th>Severity</th>
               <th>Description</th>
               <th>Evidence Message</th>
             </tr>
           </thead>
           <tbody id="alerts-tbody">
-            <tr><td colspan="7" class="empty-row">Loading alerts...</td></tr>
+            <tr><td colspan="8" class="empty-row">Loading alerts...</td></tr>
           </tbody>
         </table>
       </div>
@@ -360,6 +376,15 @@
       return td;
     }
 
+    function makeMitreBadge(alert) {
+      const td = document.createElement("td");
+      const span = document.createElement("span");
+      span.className = "badge mitre-badge";
+      span.textContent = String(alert.mitre_id || "N/A") + " · " + String(alert.tactic || "N/A");
+      td.appendChild(span);
+      return td;
+    }
+
     function renderAlerts(alerts) {
       const tbody = document.getElementById("alerts-tbody");
       tbody.textContent = "";
@@ -367,7 +392,7 @@
       if (!Array.isArray(alerts) || alerts.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 7;
+        td.colSpan = 8;
         td.className = "empty-row";
         td.textContent = "No security alerts recorded yet.";
         tr.appendChild(td);
@@ -378,10 +403,14 @@
       const sorted = alerts.slice().sort((a, b) => Number(b.alert_id) - Number(a.alert_id));
       for (const alert of sorted) {
         const tr = document.createElement("tr");
+        if (alert.rule_id === "2001" || alert.rule_id === "2002") {
+          tr.className = "correlated-incident";
+        }
         tr.appendChild(makeCell("#" + alert.alert_id, "mono"));
         tr.appendChild(makeCell(alert.received_at, "mono"));
         tr.appendChild(makeCell(alert.agent_name));
         tr.appendChild(makeCell(alert.rule_id, "mono"));
+        tr.appendChild(makeMitreBadge(alert));
         tr.appendChild(makeSeverityBadge(alert.severity));
         tr.appendChild(makeCell(alert.description));
         tr.appendChild(makeCell(alert.message, "mono"));
