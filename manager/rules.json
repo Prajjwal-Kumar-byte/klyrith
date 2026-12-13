@@ -48,6 +48,20 @@
       "keyword": "",
       "severity": 5,
       "description": "Info: Active Response quarantined malicious file"
+    },
+    {
+      "rule_id": "1008",
+      "event_type": "process_started",
+      "keyword": "nc.exe",
+      "severity": 14,
+      "description": "Critical: Netcat reverse-shell binary execution detected"
+    },
+    {
+      "rule_id": "1009",
+      "event_type": "port_opened",
+      "keyword": ":4444",
+      "severity": 13,
+      "description": "Critical: Suspicious backdoor listener opened on port 4444"
     }
   ]
 }
