@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from pathlib import Path
 
 try:
     from manager.database import KlyrithDatabase
@@ -27,7 +28,20 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
     def _send_not_found(self) -> None:
         self._send_json(404, {"error": "Not found"})
 
+    def _send_html(self, status_code: int, html_bytes: bytes) -> None:
+        self.send_response(status_code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html_bytes)))
+        self.end_headers()
+        self.wfile.write(html_bytes)
+
     def do_GET(self) -> None:
+        if self.path in ("/", "/dashboard"):
+            dashboard_path = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
+            html_bytes = dashboard_path.read_text(encoding="utf-8").encode("utf-8")
+            self._send_html(200, html_bytes)
+            return
+
         if self.path == "/api/health":
             counts = DB.get_counts()
             self._send_json(
