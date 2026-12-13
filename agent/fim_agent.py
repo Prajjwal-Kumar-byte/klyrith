@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -74,6 +75,26 @@ class FIMAgent:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def send_heartbeat(self) -> None:
+        payload = {
+            "agent_name": self.agent_name,
+            "os_platform": os.name,
+            "agent_type": "fim",
+        }
+        data = json.dumps(payload).encode("utf-8")
+        heartbeat_url = self.manager_url.rsplit("/", 1)[0] + "/agents/heartbeat"
+        req = urllib.request.Request(
+            heartbeat_url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5):
+                pass
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+
     def quarantine_file(self, rel_path: str) -> bool:
         src = self.watch_dir / rel_path
         if src.exists() and src.is_file():
@@ -119,9 +140,13 @@ class FIMAgent:
         for path in to_quarantine:
             self.quarantine_file(path)
 
+        if not responses:
+            self.send_heartbeat()
+
         return responses
 
     def run_forever(self) -> None:
+        self.send_heartbeat()
         print(
             f"[KLYRITH FIM AGENT] Watching {self.watch_dir} as {self.agent_name}...",
             flush=True,
