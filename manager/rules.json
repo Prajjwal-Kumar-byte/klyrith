@@ -29,11 +29,25 @@
       "description": "Critical: Encoded PowerShell execution detected"
     },
     {
+      "rule_id": "1006",
+      "event_type": "file_created",
+      "keyword": ".exe",
+      "severity": 13,
+      "description": "Critical: Executable payload dropped in monitored directory"
+    },
+    {
       "rule_id": "1005",
       "event_type": "file_created",
       "keyword": "",
       "severity": 7,
       "description": "Medium: New file created in monitored directory"
+    },
+    {
+      "rule_id": "1007",
+      "event_type": "active_response_executed",
+      "keyword": "",
+      "severity": 5,
+      "description": "Info: Active Response quarantined malicious file"
     }
   ]
 }
