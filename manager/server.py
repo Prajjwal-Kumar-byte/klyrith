@@ -116,8 +116,11 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         )
 
         alert = RULE_ENGINE.evaluate(event)
+        action = None
         if alert is not None:
             alert = DB.insert_alert(event["event_id"], alert)
+            action = "quarantine" if alert["severity"] >= 12 else None
+            alert["action"] = action
             print(
                 f"[KLYRITH ALERT] [Severity {alert['severity']}] Rule {alert['rule_id']}: "
                 f"{alert['description']} (Host: {alert['agent_name']})",
@@ -136,6 +139,7 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
                 "status": "accepted",
                 "event_id": event["event_id"],
                 "alert": alert,
+                "action": action,
             },
         )
 

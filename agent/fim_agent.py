@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import socket
 import time
 import urllib.error
@@ -16,13 +17,20 @@ class FIMAgent:
         manager_url: str = "http://127.0.0.1:8000/api/events",
         agent_name=None,
         poll_interval: float = 2.0,
+        quarantine_dir=None,
     ):
         if watch_dir is None:
             self.watch_dir = Path(__file__).resolve().parent.parent / "monitored_zone"
         else:
             self.watch_dir = Path(watch_dir)
 
+        if quarantine_dir is None:
+            self.quarantine_dir = Path(__file__).resolve().parent.parent / "quarantine"
+        else:
+            self.quarantine_dir = Path(quarantine_dir)
+
         self.watch_dir.mkdir(parents=True, exist_ok=True)
+        self.quarantine_dir.mkdir(parents=True, exist_ok=True)
         self.manager_url = manager_url
         self.agent_name = socket.gethostname() if agent_name is None else agent_name
         self.poll_interval = poll_interval
@@ -66,9 +74,20 @@ class FIMAgent:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def quarantine_file(self, rel_path: str) -> bool:
+        src = self.watch_dir / rel_path
+        if src.exists() and src.is_file():
+            dest = self.quarantine_dir / f"{int(time.time())}_{src.name}"
+            shutil.move(str(src), str(dest))
+            self.baseline.pop(rel_path, None)
+            self.send_event("active_response_executed", f"Quarantined file: {rel_path}")
+            return True
+        return False
+
     def check_once(self) -> list[dict]:
         current_state = self.scan_directory()
         responses: list[dict] = []
+        to_quarantine: list[str] = []
 
         for path in sorted(current_state):
             if path not in self.baseline:
@@ -77,12 +96,16 @@ class FIMAgent:
                     f"Created file: {path} (sha256={current_state[path][:12]})",
                 )
                 responses.append(resp)
+                if resp.get("action") == "quarantine":
+                    to_quarantine.append(path)
             elif current_state[path] != self.baseline[path]:
                 resp = self.send_event(
                     "file_modified",
                     f"Modified file: {path} (new_sha256={current_state[path][:12]})",
                 )
                 responses.append(resp)
+                if resp.get("action") == "quarantine":
+                    to_quarantine.append(path)
 
         for path in sorted(self.baseline):
             if path not in current_state:
@@ -93,6 +116,9 @@ class FIMAgent:
                 responses.append(resp)
 
         self.baseline = current_state
+        for path in to_quarantine:
+            self.quarantine_file(path)
+
         return responses
 
     def run_forever(self) -> None:
