@@ -67,6 +67,14 @@ def main() -> None:
     )
     processes.append(process_proc)
 
+    win_event_proc = subprocess.Popen(
+        [sys.executable, str(BASE_DIR / "agent" / "win_event_agent.py")],
+        cwd=str(BASE_DIR),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    processes.append(win_event_proc)
+
     print(
         "[KLYRITH ORCHESTRATOR] All services online! "
         "Dashboard: http://127.0.0.1:8000/ (Press Ctrl+C to stop all services)",
