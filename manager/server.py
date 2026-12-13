@@ -8,15 +8,20 @@ import threading
 try:
     from manager.correlator import AlertCorrelator
     from manager.database import KlyrithDatabase
+    from manager.notifier import WebhookNotifier
     from manager.rule_engine import RuleEngine
 except ImportError:
     from correlator import AlertCorrelator
     from database import KlyrithDatabase
+    from notifier import WebhookNotifier
     from rule_engine import RuleEngine
 
 DB = KlyrithDatabase()
 RULE_ENGINE = RuleEngine()
 CORRELATOR = AlertCorrelator()
+NOTIFIER = WebhookNotifier()
+SINK_RECEIVED: list[dict] = []
+SINK_LOCK = threading.Lock()
 RULES_LOCK = threading.Lock()
 RULES_PATH = Path(__file__).resolve().parent / "rules.json"
 RULE_METADATA = {
@@ -377,6 +382,24 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path == "/api/webhooks":
+            self._send_json(200, NOTIFIER.get_config())
+            return
+
+        if self.path == "/api/webhooks/deliveries":
+            with NOTIFIER._lock:
+                deliveries = list(NOTIFIER.delivery_log)
+            with SINK_LOCK:
+                sink_received = list(SINK_RECEIVED)
+            self._send_json(
+                200,
+                {
+                    "deliveries": deliveries,
+                    "sink_received": sink_received,
+                },
+            )
+            return
+
         if self.path == "/api/health":
             counts = DB.get_counts()
             self._send_json(
@@ -444,6 +467,33 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._send_not_found()
 
     def do_POST(self) -> None:
+        if self.path == "/api/webhooks":
+            data = self._read_json_payload()
+            if data is None:
+                return
+            webhook_urls = data.get("webhook_urls")
+            min_severity = data.get("min_severity", 13)
+            if not isinstance(webhook_urls, list):
+                self._send_json(400, {"error": "webhook_urls must be a list"})
+                return
+            try:
+                config = NOTIFIER.configure(webhook_urls, min_severity)
+            except ValueError as error:
+                self._send_json(400, {"error": str(error)})
+                return
+            self._send_json(200, config)
+            return
+
+        if self.path == "/api/webhooks/sink":
+            payload = self._read_json_payload()
+            if payload is None:
+                return
+            with SINK_LOCK:
+                SINK_RECEIVED.append(payload)
+                del SINK_RECEIVED[:-50]
+            self._send_json(200, {"status": "received"})
+            return
+
         if self.path == "/api/rules/reload":
             active_rules = reload_rules()
             self._send_json(
@@ -530,6 +580,7 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             alert["status"] = alert.get("status") or "open"
             action = "quarantine" if alert["severity"] >= 12 else None
             alert["action"] = action
+            NOTIFIER.dispatch_alert(alert, async_send=True)
             print(
                 f"[KLYRITH ALERT] [Severity {alert['severity']}] Rule {alert['rule_id']}: "
                 f"{alert['description']} (Host: {alert['agent_name']})",
@@ -554,6 +605,7 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
                     persisted_correlation.get("status") or "open"
                 )
                 persisted_correlation["keyword"] = correlation["keyword"]
+                NOTIFIER.dispatch_alert(persisted_correlation, async_send=True)
                 correlated_alerts.append(persisted_correlation)
         else:
             print(
