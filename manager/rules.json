@@ -98,6 +98,24 @@
       "mitre_id": "T1059.001",
       "tactic": "Execution",
       "description": "Correlated Incident: Multi-stage kill chain detected (Credential Access -> Execution)"
+    },
+    {
+      "rule_id": "1010",
+      "event_type": "win_privilege_assigned",
+      "keyword": "4672",
+      "severity": 10,
+      "mitre_id": "T1078.003",
+      "tactic": "Privilege Escalation",
+      "description": "High: Special administrator privileges assigned to Windows logon (Event 4672)"
+    },
+    {
+      "rule_id": "1011",
+      "event_type": "win_user_created",
+      "keyword": "4720",
+      "severity": 12,
+      "mitre_id": "T1136.001",
+      "tactic": "Persistence",
+      "description": "Critical: New local Windows user account created (Event 4720)"
     }
   ]
 }
