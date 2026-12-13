@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import sqlite3
+import threading
 
 try:
     from manager.correlator import AlertCorrelator
@@ -16,6 +17,8 @@ except ImportError:
 DB = KlyrithDatabase()
 RULE_ENGINE = RuleEngine()
 CORRELATOR = AlertCorrelator()
+RULES_LOCK = threading.Lock()
+RULES_PATH = Path(__file__).resolve().parent / "rules.json"
 RULE_METADATA = {
     rule["rule_id"]: (rule.get("mitre_id"), rule.get("tactic"))
     for rule in RULE_ENGINE.rules
@@ -49,6 +52,27 @@ def init_db() -> None:
 init_db()
 
 
+def reload_rules() -> list[dict]:
+    global RULE_METADATA
+
+    with RULES_LOCK:
+        with RULES_PATH.open("r", encoding="utf-8") as rules_file:
+            data = json.load(rules_file)
+        rules = data.get("rules") if isinstance(data, dict) else None
+        if not isinstance(rules, list) or any(
+            not isinstance(rule, dict) for rule in rules
+        ):
+            raise ValueError("Rule configuration must contain a list of rule objects")
+
+        RULE_ENGINE.rules = rules
+        RULE_METADATA = {
+            rule["rule_id"]: (rule.get("mitre_id"), rule.get("tactic"))
+            for rule in rules
+            if isinstance(rule.get("rule_id"), str)
+        }
+        return list(rules)
+
+
 def upsert_agent(
     agent_name: str,
     os_platform: str = "Unknown",
@@ -77,7 +101,8 @@ def upsert_agent(
 
 
 def _add_rule_metadata(alert: dict) -> dict:
-    mitre_id, tactic = RULE_METADATA.get(alert.get("rule_id"), (None, None))
+    with RULES_LOCK:
+        mitre_id, tactic = RULE_METADATA.get(alert.get("rule_id"), (None, None))
     alert["mitre_id"] = alert.get("mitre_id") or mitre_id or "N/A"
     alert["tactic"] = alert.get("tactic") or tactic or "N/A"
     return alert
@@ -241,11 +266,115 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _read_json_payload(self) -> dict | None:
+        content_length_header = self.headers.get("Content-Length")
+        if not content_length_header:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return None
+
+        try:
+            content_length = int(content_length_header)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return None
+
+        if content_length <= 0:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return None
+
+        try:
+            data = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return None
+
+        if not isinstance(data, dict):
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return None
+        return data
+
+    def _create_custom_rule(self) -> None:
+        data = self._read_json_payload()
+        if data is None:
+            return
+
+        required_strings = ("rule_id", "event_type", "description")
+        if any(
+            not isinstance(data.get(field), str) or not data[field].strip()
+            for field in required_strings
+        ) or not isinstance(data.get("keyword"), str):
+            self._send_json(400, {"error": "Invalid or missing required rule fields"})
+            return
+
+        severity = data.get("severity")
+        if (
+            isinstance(severity, bool)
+            or not isinstance(severity, int)
+            or not 1 <= severity <= 15
+        ):
+            self._send_json(400, {"error": "Severity must be an integer from 1 to 15"})
+            return
+
+        mitre_id = data.get("mitre_id", "T1059")
+        tactic = data.get("tactic", "Custom")
+        if not isinstance(mitre_id, str) or not isinstance(tactic, str):
+            self._send_json(400, {"error": "mitre_id and tactic must be strings"})
+            return
+
+        new_rule = {
+            "rule_id": data["rule_id"].strip(),
+            "event_type": data["event_type"].strip(),
+            "keyword": data["keyword"],
+            "severity": severity,
+            "mitre_id": mitre_id,
+            "tactic": tactic,
+            "description": data["description"].strip(),
+        }
+
+        with RULES_LOCK:
+            with RULES_PATH.open("r", encoding="utf-8") as rules_file:
+                rules_data = json.load(rules_file)
+            rules = rules_data.get("rules") if isinstance(rules_data, dict) else None
+            if not isinstance(rules, list):
+                raise ValueError("Rule configuration must contain a rules list")
+            if any(
+                isinstance(rule, dict)
+                and rule.get("rule_id") == new_rule["rule_id"]
+                for rule in rules
+            ):
+                self._send_json(400, {"error": "rule_id already exists"})
+                return
+
+            rules.append(new_rule)
+            RULES_PATH.write_text(
+                json.dumps(rules_data, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        active_rules = reload_rules()
+        self._send_json(
+            201,
+            {
+                "status": "created",
+                "rule": new_rule,
+                "count": len(active_rules),
+            },
+        )
+
     def do_GET(self) -> None:
         if self.path in ("/", "/dashboard"):
             dashboard_path = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
             html_bytes = dashboard_path.read_text(encoding="utf-8").encode("utf-8")
             self._send_html(200, html_bytes)
+            return
+
+        if self.path == "/api/rules":
+            with RULES_LOCK:
+                active_rules = [dict(rule) for rule in RULE_ENGINE.rules]
+            self._send_json(
+                200,
+                {"rules": active_rules, "count": len(active_rules)},
+            )
             return
 
         if self.path == "/api/health":
@@ -315,6 +444,18 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._send_not_found()
 
     def do_POST(self) -> None:
+        if self.path == "/api/rules/reload":
+            active_rules = reload_rules()
+            self._send_json(
+                200,
+                {"status": "reloaded", "count": len(active_rules)},
+            )
+            return
+
+        if self.path == "/api/rules":
+            self._create_custom_rule()
+            return
+
         if self.path == "/api/agents/heartbeat":
             self._handle_agent_heartbeat()
             return
@@ -374,7 +515,12 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             received_at,
         )
 
-        alert = RULE_ENGINE.evaluate(event)
+        with RULES_LOCK:
+            alert = RULE_ENGINE.evaluate(event)
+            if alert is not None:
+                mitre_id, tactic = RULE_METADATA.get(alert.get("rule_id"), (None, None))
+                alert["mitre_id"] = mitre_id or "N/A"
+                alert["tactic"] = tactic or "N/A"
         action = None
         correlated_alerts = []
         if alert is not None:
