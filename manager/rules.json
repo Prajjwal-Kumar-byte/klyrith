@@ -27,6 +27,13 @@
       "keyword": "powershell -enc",
       "severity": 14,
       "description": "Critical: Encoded PowerShell execution detected"
+    },
+    {
+      "rule_id": "1005",
+      "event_type": "file_created",
+      "keyword": "",
+      "severity": 7,
+      "description": "Medium: New file created in monitored directory"
     }
   ]
 }
