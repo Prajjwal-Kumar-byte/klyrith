@@ -125,6 +125,113 @@
       background-color: #0369a1;
     }
 
+    .rules-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background-color: rgba(2, 6, 23, 0.8);
+    }
+
+    .rules-modal[hidden] {
+      display: none;
+    }
+
+    .rules-dialog {
+      width: min(100%, 1100px);
+      max-height: 90vh;
+      overflow-y: auto;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 20px;
+    }
+
+    .rules-dialog-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .rules-dialog-header h2 {
+      font-size: 1.1rem;
+    }
+
+    .rules-close-btn {
+      background: transparent;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: var(--text-primary);
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .rules-table-wrap {
+      max-height: 40vh;
+      overflow: auto;
+      margin-bottom: 20px;
+    }
+
+    .rule-form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .rule-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+    }
+
+    .rule-form input,
+    .rule-form textarea {
+      width: 100%;
+      padding: 8px 10px;
+      color: var(--text-primary);
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      font: inherit;
+    }
+
+    .rule-form textarea {
+      min-height: 38px;
+      resize: vertical;
+    }
+
+    .rule-form .rule-description,
+    .rule-form .rule-submit {
+      grid-column: 1 / -1;
+    }
+
+    .rule-form .rule-submit {
+      justify-self: start;
+      background-color: #0284c7;
+      border: none;
+      border-radius: 6px;
+      color: #ffffff;
+      padding: 9px 14px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .rules-message {
+      min-height: 1.5em;
+      margin-bottom: 10px;
+      color: var(--text-muted);
+    }
+
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -393,6 +500,7 @@
           <span id="status-text">Manager Online</span>
         </div>
         <button id="refresh-btn" class="refresh-btn" type="button">Refresh Now</button>
+        <button id="open-rules-btn" class="refresh-btn" type="button">Manage Rules</button>
       </div>
     </header>
 
@@ -469,7 +577,7 @@
               <th>Time (UTC)</th>
               <th>Host</th>
               <th>Rule ID</th>
-              <th>MITRE ATT&CK</th>
+              <th>MITRE ATT&amp;CK</th>
               <th>Severity</th>
               <th>Description</th>
               <th>Evidence Message</th>
@@ -504,6 +612,56 @@
           </tbody>
         </table>
       </div>
+    </section>
+  </div>
+
+  <div id="rules-modal" class="rules-modal" role="presentation" hidden>
+    <section class="rules-dialog" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+      <div class="rules-dialog-header">
+        <h2 id="rules-title">Manage Detection Rules</h2>
+        <button id="close-rules-btn" class="rules-close-btn" type="button">Close</button>
+      </div>
+      <p id="rules-message" class="rules-message" aria-live="polite"></p>
+      <div class="rules-table-wrap">
+        <table id="rules-table">
+          <thead>
+            <tr>
+              <th>Rule ID</th>
+              <th>Event Type</th>
+              <th>Keyword</th>
+              <th>MITRE ID</th>
+              <th>Severity</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody id="rules-tbody"></tbody>
+        </table>
+      </div>
+      <h3>Add Custom Rule</h3>
+      <form id="create-rule-form" class="rule-form">
+        <label>Rule ID
+          <input name="rule_id" type="text" required />
+        </label>
+        <label>Event Type
+          <input name="event_type" type="text" required />
+        </label>
+        <label>Keyword
+          <input name="keyword" type="text" />
+        </label>
+        <label>Severity (1-15)
+          <input name="severity" type="number" min="1" max="15" required />
+        </label>
+        <label>MITRE ID
+          <input name="mitre_id" type="text" value="T1059" />
+        </label>
+        <label>Tactic
+          <input name="tactic" type="text" value="Custom" />
+        </label>
+        <label class="rule-description">Description
+          <textarea name="description" required></textarea>
+        </label>
+        <button class="rule-submit" type="submit">Add Rule</button>
+      </form>
     </section>
   </div>
 
@@ -724,6 +882,30 @@
       }
     }
 
+    async function loadRules() {
+      const response = await fetch("/api/rules");
+      if (!response.ok) {
+        throw new Error("Could not load rules: " + response.status);
+      }
+
+      const data = await response.json();
+      const rules = Array.isArray(data.rules) ? data.rules : [];
+      const tbody = document.getElementById("rules-tbody");
+      tbody.textContent = "";
+      for (const rule of rules) {
+        const row = document.createElement("tr");
+        row.appendChild(makeCell(rule.rule_id, "mono"));
+        row.appendChild(makeCell(rule.event_type, "mono"));
+        row.appendChild(makeCell(rule.keyword, "mono"));
+        row.appendChild(makeCell(rule.mitre_id || "N/A", "mono"));
+        row.appendChild(makeCell(rule.severity));
+        row.appendChild(makeCell(rule.description));
+        tbody.appendChild(row);
+      }
+      document.getElementById("rules-message").textContent =
+        String(data.count ?? rules.length) + " active rules";
+    }
+
     async function refreshDashboard() {
       const statusPill = document.getElementById("status-pill");
       const statusText = document.getElementById("status-text");
@@ -782,6 +964,51 @@
       link.download = "klyrith-incident-report.json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 0);
+    });
+    const rulesModal = document.getElementById("rules-modal");
+    document.getElementById("open-rules-btn").addEventListener("click", async () => {
+      rulesModal.hidden = false;
+      try {
+        await loadRules();
+      } catch (error) {
+        document.getElementById("rules-message").textContent = "Could not load rules.";
+        console.error(error);
+      }
+    });
+    document.getElementById("close-rules-btn").addEventListener("click", () => {
+      rulesModal.hidden = true;
+    });
+    document.getElementById("create-rule-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const formData = new FormData(form);
+      const rule = {
+        rule_id: String(formData.get("rule_id") || "").trim(),
+        event_type: String(formData.get("event_type") || "").trim(),
+        keyword: String(formData.get("keyword") || ""),
+        severity: Number(formData.get("severity")),
+        mitre_id: String(formData.get("mitre_id") || "T1059"),
+        tactic: String(formData.get("tactic") || "Custom"),
+        description: String(formData.get("description") || "").trim()
+      };
+      const message = document.getElementById("rules-message");
+      try {
+        const response = await fetch("/api/rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(rule)
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error || "Rule creation failed");
+        }
+        form.reset();
+        await loadRules();
+        message.textContent = "Rule " + rule.rule_id + " created.";
+      } catch (error) {
+        message.textContent = error.message || "Rule creation failed.";
+        console.error(error);
+      }
     });
     refreshDashboard();
     setInterval(refreshDashboard, 3000);
