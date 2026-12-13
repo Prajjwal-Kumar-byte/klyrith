@@ -25,9 +25,20 @@ RULE_METADATA = {
 def init_db() -> None:
     conn = sqlite3.connect(DB.db_path)
     try:
-        columns = conn.execute("PRAGMA table_info(alerts)").fetchall()
-        if not any(column[1] == "status" for column in columns):
-            with conn:
+        with conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agents (
+                    agent_name TEXT PRIMARY KEY,
+                    os_platform TEXT NOT NULL DEFAULT 'Unknown',
+                    agent_type TEXT NOT NULL DEFAULT 'endpoint',
+                    ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
+                    last_seen TEXT NOT NULL
+                )
+                """
+            )
+            columns = conn.execute("PRAGMA table_info(alerts)").fetchall()
+            if not any(column[1] == "status" for column in columns):
                 conn.execute(
                     "ALTER TABLE alerts ADD COLUMN status TEXT NOT NULL DEFAULT 'open'"
                 )
@@ -36,6 +47,33 @@ def init_db() -> None:
 
 
 init_db()
+
+
+def upsert_agent(
+    agent_name: str,
+    os_platform: str = "Unknown",
+    agent_type: str = "endpoint",
+    ip_address: str = "127.0.0.1",
+    last_seen: str | None = None,
+) -> None:
+    seen_at = last_seen or datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(DB.db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO agents (agent_name, os_platform, agent_type, ip_address, last_seen)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(agent_name) DO UPDATE SET
+                    os_platform = excluded.os_platform,
+                    agent_type = excluded.agent_type,
+                    ip_address = excluded.ip_address,
+                    last_seen = excluded.last_seen
+                """,
+                (agent_name, os_platform, agent_type, ip_address, seen_at),
+            )
+    finally:
+        conn.close()
 
 
 def _add_rule_metadata(alert: dict) -> dict:
@@ -147,6 +185,62 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
         self._update_alert_status(alert_id)
         return True
 
+    def _handle_agent_heartbeat(self) -> None:
+        content_length_header = self.headers.get("Content-Length")
+        if not content_length_header:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        try:
+            content_length = int(content_length_header)
+        except ValueError:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        if content_length <= 0:
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        try:
+            data = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON payload"})
+            return
+
+        agent_name = data.get("agent_name") if isinstance(data, dict) else None
+        if not isinstance(agent_name, str) or not agent_name.strip():
+            self._send_json(400, {"error": "Missing required field: agent_name"})
+            return
+
+        os_platform = data.get("os_platform", "Windows")
+        agent_type = data.get("agent_type", "endpoint")
+        last_seen = data.get("last_seen")
+        if (
+            not isinstance(os_platform, str)
+            or not os_platform.strip()
+            or not isinstance(agent_type, str)
+            or not agent_type.strip()
+            or (last_seen is not None and not isinstance(last_seen, str))
+        ):
+            self._send_json(400, {"error": "Invalid heartbeat fields"})
+            return
+
+        upsert_agent(
+            agent_name.strip(),
+            os_platform=os_platform,
+            agent_type=agent_type,
+            ip_address=self.client_address[0],
+            last_seen=last_seen,
+        )
+        self._send_json(
+            200,
+            {
+                "status": "ok",
+                "agent_name": agent_name.strip(),
+                "fleet_status": "online",
+            },
+        )
+
     def do_GET(self) -> None:
         if self.path in ("/", "/dashboard"):
             dashboard_path = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
@@ -179,9 +273,52 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"alerts": alerts})
             return
 
+        if self.path == "/api/agents":
+            conn = sqlite3.connect(DB.db_path)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM agents ORDER BY last_seen DESC"
+                ).fetchall()
+            finally:
+                conn.close()
+
+            now_utc = datetime.now(timezone.utc)
+            agents = []
+            for row in rows:
+                agent = dict(row)
+                try:
+                    last_seen = datetime.fromisoformat(
+                        agent["last_seen"].replace("Z", "+00:00")
+                    )
+                    if last_seen.tzinfo is None:
+                        last_seen = last_seen.replace(tzinfo=timezone.utc)
+                    is_online = (now_utc - last_seen).total_seconds() <= 15.0
+                except (TypeError, ValueError):
+                    is_online = False
+                agent["fleet_status"] = "online" if is_online else "disconnected"
+                agents.append(agent)
+
+            online_count = sum(
+                agent["fleet_status"] == "online" for agent in agents
+            )
+            self._send_json(
+                200,
+                {
+                    "agents": agents,
+                    "online_count": online_count,
+                    "total_count": len(agents),
+                },
+            )
+            return
+
         self._send_not_found()
 
     def do_POST(self) -> None:
+        if self.path == "/api/agents/heartbeat":
+            self._handle_agent_heartbeat()
+            return
+
         if self.path != "/api/events":
             if self._handle_alert_status_route():
                 return
@@ -226,6 +363,10 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             return
 
         received_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        upsert_agent(
+            data["agent_name"],
+            ip_address=self.client_address[0],
+        )
         event = DB.insert_event(
             data["agent_name"],
             data["event_type"],

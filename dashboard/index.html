@@ -157,6 +157,27 @@
       color: var(--sev-red-fg);
     }
 
+    .fleet-status {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .fleet-status.online {
+      color: #86efac;
+      background-color: rgba(34, 197, 94, 0.16);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+
+    .fleet-status.disconnected {
+      color: #fca5a5;
+      background-color: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+
     .panel {
       background-color: var(--bg-surface);
       border: 1px solid var(--border-color);
@@ -387,6 +408,32 @@
       <div class="kpi-card">
         <div class="kpi-label">Critical / High Alerts (Severity &gt;= 10)</div>
         <div id="kpi-critical" class="kpi-value critical">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">ONLINE ENDPOINTS</div>
+        <div id="kpi-agents" class="kpi-value">0 / 0</div>
+      </div>
+    </section>
+
+    <section id="fleet-panel" class="panel">
+      <div class="panel-header">
+        <h2>Monitored Endpoints (Fleet Health)</h2>
+      </div>
+      <div class="table-wrap">
+        <table id="agents-table">
+          <thead>
+            <tr>
+              <th>Host</th>
+              <th>OS Platform</th>
+              <th>IP Address</th>
+              <th>Last Seen (UTC)</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="agents-tbody">
+            <tr><td colspan="5" class="empty-row">Loading endpoints...</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -644,35 +691,74 @@
       }
     }
 
+    function renderAgents(agents) {
+      const tbody = document.getElementById("agents-tbody");
+      tbody.textContent = "";
+
+      if (!Array.isArray(agents) || agents.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 5;
+        td.className = "empty-row";
+        td.textContent = "No monitored endpoints registered yet.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const agent of agents) {
+        const tr = document.createElement("tr");
+        tr.appendChild(makeCell(agent.agent_name));
+        tr.appendChild(makeCell(agent.os_platform));
+        tr.appendChild(makeCell(agent.ip_address, "mono"));
+        tr.appendChild(makeCell(agent.last_seen, "mono"));
+
+        const statusCell = document.createElement("td");
+        const statusBadge = document.createElement("span");
+        const status = agent.fleet_status === "online" ? "online" : "disconnected";
+        statusBadge.className = "fleet-status " + status;
+        statusBadge.textContent = status === "online" ? "Online" : "Disconnected";
+        statusCell.appendChild(statusBadge);
+        tr.appendChild(statusCell);
+        tbody.appendChild(tr);
+      }
+    }
+
     async function refreshDashboard() {
       const statusPill = document.getElementById("status-pill");
       const statusText = document.getElementById("status-text");
 
       try {
-        const [healthRes, alertsRes, eventsRes] = await Promise.all([
+        const [healthRes, alertsRes, eventsRes, agentsRes] = await Promise.all([
           fetch("/api/health"),
           fetch("/api/alerts"),
-          fetch("/api/events")
+          fetch("/api/events"),
+          fetch("/api/agents")
         ]);
 
-        if (!healthRes.ok || !alertsRes.ok || !eventsRes.ok) {
+        if (!healthRes.ok || !alertsRes.ok || !eventsRes.ok || !agentsRes.ok) {
           throw new Error("API request failed");
         }
 
         const healthData = await healthRes.json();
         const alertsData = await alertsRes.json();
         const eventsData = await eventsRes.json();
+        const agentsData = await agentsRes.json();
 
         allAlerts = Array.isArray(alertsData.alerts) ? alertsData.alerts : [];
         const events = Array.isArray(eventsData.events) ? eventsData.events : [];
+        const agents = Array.isArray(agentsData.agents) ? agentsData.agents : [];
         const criticalCount = allAlerts.filter((a) => Number(a.severity) >= 10).length;
 
         document.getElementById("kpi-events").textContent = String(healthData.events_count ?? events.length);
         document.getElementById("kpi-alerts").textContent = String(healthData.alerts_count ?? allAlerts.length);
         document.getElementById("kpi-critical").textContent = String(criticalCount);
+        document.getElementById("kpi-agents").textContent =
+          String(agentsData.online_count ?? 0) + " / " + String(agentsData.total_count ?? agents.length);
 
         applyAlertFilters();
         renderEvents(events);
+        renderAgents(agents);
 
         statusPill.classList.remove("offline");
         statusText.textContent = "Manager Online";
