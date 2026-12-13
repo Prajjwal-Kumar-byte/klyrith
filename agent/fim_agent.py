@@ -9,6 +9,18 @@ import urllib.error
 import urllib.request
 
 
+def _auth_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    api_key = os.environ.get("KLYRITH_API_KEY", "").strip()
+    if not api_key:
+        key_path = Path(__file__).resolve().parent.parent / "klyrith_api.key"
+        if key_path.is_file():
+            api_key = key_path.read_text(encoding="utf-8").strip()
+    if api_key:
+        headers["X-Klyrith-Key"] = api_key
+    return headers
+
+
 class FIMAgent:
     """File Integrity Monitoring (FIM) agent that reports filesystem changes to Klyrith Manager."""
 
@@ -69,7 +81,7 @@ class FIMAgent:
         req = urllib.request.Request(
             self.manager_url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers=_auth_headers(),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -86,7 +98,7 @@ class FIMAgent:
         req = urllib.request.Request(
             heartbeat_url,
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers=_auth_headers(),
             method="POST",
         )
         try:
