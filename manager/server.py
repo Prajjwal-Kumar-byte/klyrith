@@ -3,12 +3,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 
 try:
+    from manager.database import KlyrithDatabase
     from manager.rule_engine import RuleEngine
 except ImportError:
+    from database import KlyrithDatabase
     from rule_engine import RuleEngine
 
-RECEIVED_EVENTS = []
-TRIGGERED_ALERTS = []
+DB = KlyrithDatabase()
 RULE_ENGINE = RuleEngine()
 
 
@@ -28,23 +29,24 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/api/health":
+            counts = DB.get_counts()
             self._send_json(
                 200,
                 {
                     "status": "ok",
                     "service": "klyrith-manager",
-                    "events_count": len(RECEIVED_EVENTS),
-                    "alerts_count": len(TRIGGERED_ALERTS),
+                    "events_count": counts["events_count"],
+                    "alerts_count": counts["alerts_count"],
                 },
             )
             return
 
         if self.path == "/api/events":
-            self._send_json(200, {"events": RECEIVED_EVENTS})
+            self._send_json(200, {"events": DB.get_all_events()})
             return
 
         if self.path == "/api/alerts":
-            self._send_json(200, {"alerts": TRIGGERED_ALERTS})
+            self._send_json(200, {"alerts": DB.get_all_alerts()})
             return
 
         self._send_not_found()
@@ -91,16 +93,17 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        event = dict(data)
-        event["received_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        event["event_id"] = len(RECEIVED_EVENTS) + 1
-
-        RECEIVED_EVENTS.append(event)
+        received_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        event = DB.insert_event(
+            data["agent_name"],
+            data["event_type"],
+            data["message"],
+            received_at,
+        )
 
         alert = RULE_ENGINE.evaluate(event)
         if alert is not None:
-            alert["alert_id"] = len(TRIGGERED_ALERTS) + 1
-            TRIGGERED_ALERTS.append(alert)
+            alert = DB.insert_alert(event["event_id"], alert)
             print(
                 f"[KLYRITH ALERT] [Severity {alert['severity']}] Rule {alert['rule_id']}: "
                 f"{alert['description']} (Host: {alert['agent_name']})",
