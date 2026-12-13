@@ -1,8 +1,15 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 
+try:
+    from manager.rule_engine import RuleEngine
+except ImportError:
+    from rule_engine import RuleEngine
+
 RECEIVED_EVENTS = []
+TRIGGERED_ALERTS = []
+RULE_ENGINE = RuleEngine()
 
 
 class KlyrithRequestHandler(BaseHTTPRequestHandler):
@@ -27,12 +34,17 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "service": "klyrith-manager",
                     "events_count": len(RECEIVED_EVENTS),
+                    "alerts_count": len(TRIGGERED_ALERTS),
                 },
             )
             return
 
         if self.path == "/api/events":
             self._send_json(200, {"events": RECEIVED_EVENTS})
+            return
+
+        if self.path == "/api/alerts":
+            self._send_json(200, {"alerts": TRIGGERED_ALERTS})
             return
 
         self._send_not_found()
@@ -80,21 +92,33 @@ class KlyrithRequestHandler(BaseHTTPRequestHandler):
             return
 
         event = dict(data)
-        event["received_at"] = datetime.utcnow().isoformat() + "Z"
+        event["received_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         event["event_id"] = len(RECEIVED_EVENTS) + 1
 
         RECEIVED_EVENTS.append(event)
-        print(
-            f"[KLYRITH MANAGER] Event #{event['event_id']} from "
-            f"{event['agent_name']} ({event['event_type']}): {event['message']}",
-            flush=True,
-        )
+
+        alert = RULE_ENGINE.evaluate(event)
+        if alert is not None:
+            alert["alert_id"] = len(TRIGGERED_ALERTS) + 1
+            TRIGGERED_ALERTS.append(alert)
+            print(
+                f"[KLYRITH ALERT] [Severity {alert['severity']}] Rule {alert['rule_id']}: "
+                f"{alert['description']} (Host: {alert['agent_name']})",
+                flush=True,
+            )
+        else:
+            print(
+                f"[KLYRITH MANAGER] Event #{event['event_id']} from "
+                f"{event['agent_name']} ({event['event_type']}): {event['message']}",
+                flush=True,
+            )
 
         self._send_json(
             201,
             {
                 "status": "accepted",
                 "event_id": event["event_id"],
+                "alert": alert,
             },
         )
 

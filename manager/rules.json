@@ -1,0 +1,32 @@
+{
+  "rules": [
+    {
+      "rule_id": "1001",
+      "event_type": "file_modified",
+      "keyword": "password",
+      "severity": 12,
+      "description": "Critical: Sensitive password file modified"
+    },
+    {
+      "rule_id": "1002",
+      "event_type": "file_deleted",
+      "keyword": "",
+      "severity": 10,
+      "description": "High: Monitored file deleted"
+    },
+    {
+      "rule_id": "1003",
+      "event_type": "failed_login",
+      "keyword": "invalid password",
+      "severity": 8,
+      "description": "Medium: Failed authentication attempt detected"
+    },
+    {
+      "rule_id": "1004",
+      "event_type": "process_started",
+      "keyword": "powershell -enc",
+      "severity": 14,
+      "description": "Critical: Encoded PowerShell execution detected"
+    }
+  ]
+}
